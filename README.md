@@ -8,6 +8,7 @@
 | --- | --- |
 | Warhammer 40,000: Darktide | 08.12.2026 |
 | Phasmophobia | 10.12.2026 |
+| Battlefield 6 | 11.12.2026|
 
 ## Запуск
 
