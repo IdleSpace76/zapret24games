@@ -1,6 +1,8 @@
 ﻿param(
     [ValidateSet('UDP', 'UDP + TCP', 'Direct')]
-    [string]$Mode
+    [string]$Mode,
+    [ValidateSet('5', '60')]
+    [int]$DurationMinutes = 5
 )
 
 $ErrorActionPreference = 'Stop'
@@ -94,12 +96,19 @@ function Add-NetworkReport([datetime]$markedAt) {
 
     $eventsRead = 0
     $networkEventsRead = 0
+    $firstEventAt = $null
+    $lastEventAt = $null
     $report.Add("ETW trace bytes: $((Get-Item -LiteralPath $tracePath).Length)")
     try {
         Get-WinEvent -Path $tracePath -Oldest | ForEach-Object {
             $eventsRead++
             if ($_.ProviderId -eq $providerId -or $_.ProviderName -eq $provider) {
                 $networkEventsRead++
+                $eventAt = if ($_.TimeCreated) { $_.TimeCreated.ToUniversalTime() } else { $null }
+                if ($null -ne $eventAt -and $eventAt -le $markedAt) {
+                    if ($null -eq $firstEventAt -or $eventAt -lt $firstEventAt) { $firstEventAt = $eventAt }
+                    if ($null -eq $lastEventAt -or $eventAt -gt $lastEventAt) { $lastEventAt = $eventAt }
+                }
                 $eventId = [int]$_.Id
                 if (-not $networkEvents.ContainsKey($eventId) -and $null -ne $_.Opcode) {
                     $eventId = [int]$_.Opcode
@@ -107,7 +116,7 @@ function Add-NetworkReport([datetime]$markedAt) {
                 $protocol, $family, $action = $networkEvents[$eventId]
                 $fields = $_.Properties
                 if ($protocol -and $fields.Count -ge 6) {
-                    $secondsAgo = if ($_.TimeCreated) { ($markedAt - $_.TimeCreated.ToUniversalTime()).TotalSeconds } else { $null }
+                    $secondsAgo = if ($null -ne $eventAt) { ($markedAt - $eventAt).TotalSeconds } else { $null }
                     if ($null -eq $secondsAgo -or $secondsAgo -ge 0) {
                         $ownerId = [int]$fields[0].Value
                         $owner = $processNames[$ownerId]
@@ -152,6 +161,12 @@ function Add-NetworkReport([datetime]$markedAt) {
 
     $report.Add("ETW records read: $eventsRead")
     $report.Add("Kernel network records read: $networkEventsRead")
+    if ($null -ne $firstEventAt) {
+        $report.Add("First retained network event: $($firstEventAt.ToLocalTime().ToString('o'))")
+        $report.Add("Last retained network event: $($lastEventAt.ToLocalTime().ToString('o'))")
+    } else {
+        $report.Add('Retained network event timestamps: not observed')
+    }
     $report.Add('')
     $report.Add('Network activity by process and remote port')
     foreach ($key in ($connections.Keys | Sort-Object)) {
@@ -230,6 +245,13 @@ try {
     $useZapret = $Mode -ne 'Direct'
     if (-not $useZapret) { $reportPath = Join-Path $PSScriptRoot 'diagnostics-direct.txt' }
     $report.Add("Mode: $Mode")
+    if (-not $PSBoundParameters.ContainsKey('Mode') -and -not $PSBoundParameters.ContainsKey('DurationMinutes')) {
+        do {
+            $durationChoice = Read-Host 'Максимальная длительность в минутах (5 или 60, Enter — 5)'
+        } until ($durationChoice -in @('', '5', '60'))
+        if ($durationChoice -eq '60') { $DurationMinutes = 60 }
+    }
+    $report.Add("Capture limit: ${DurationMinutes} min")
     Assert-ZapretStopped
 
     $profileArguments = @()
@@ -258,7 +280,7 @@ try {
     $startupMessages = [System.Collections.Generic.List[string]]::new()
     $outboundPacket = $false
     $profileFlow = $null
-    $stopReason = 'Five-minute limit'
+    $stopReason = "Time limit (${DurationMinutes} min)"
 
     try {
         if ($useZapret) {
@@ -276,8 +298,8 @@ try {
         $clock = [System.Diagnostics.Stopwatch]::StartNew()
         $nextSnapshot = 0
         $nextSocketSnapshot = 0
-        Write-Host 'Идёт запись сетевых событий. Нажмите Enter для завершения. Максимальное время записи — пять минут.'
-        while ($clock.Elapsed.TotalSeconds -lt 300) {
+        Write-Host "Идёт запись сетевых событий. Лимит — ${DurationMinutes} мин. Нажмите Enter для завершения."
+        while ($clock.Elapsed.TotalMinutes -lt $DurationMinutes) {
             if (-not [Console]::IsInputRedirected -and [Console]::KeyAvailable) {
                 if ([Console]::ReadKey($true).Key -eq [ConsoleKey]::Enter) {
                     $stopReason = 'Enter pressed'
