@@ -1,7 +1,7 @@
 ﻿param(
     [ValidateSet('UDP', 'UDP + TCP', 'Direct')]
     [string]$Mode,
-    [ValidateSet('5', '60')]
+    [ValidateSet('5', '30', '60')]
     [int]$DurationMinutes = 5
 )
 
@@ -246,10 +246,16 @@ try {
     if (-not $useZapret) { $reportPath = Join-Path $PSScriptRoot 'diagnostics-direct.txt' }
     $report.Add("Mode: $Mode")
     if (-not $PSBoundParameters.ContainsKey('Mode') -and -not $PSBoundParameters.ContainsKey('DurationMinutes')) {
+        Write-Host ''
+        Write-Host '1. 5 минут'
+        Write-Host '2. 30 минут'
+        Write-Host '3. 60 минут'
         do {
-            $durationChoice = Read-Host 'Максимальная длительность в минутах (5 или 60, Enter — 5)'
-        } until ($durationChoice -in @('', '5', '60'))
-        if ($durationChoice -eq '60') { $DurationMinutes = 60 }
+            $durationChoice = Read-Host 'Выберите длительность (1, 2 или 3; Enter — 5 минут)'
+        } until ($durationChoice -in @('', '1', '2', '3'))
+        if ($durationChoice) {
+            $DurationMinutes = @{ '1' = 5; '2' = 30; '3' = 60 }[$durationChoice]
+        }
     }
     $report.Add("Capture limit: ${DurationMinutes} min")
     Assert-ZapretStopped
@@ -366,6 +372,7 @@ try {
             $read = $session.StandardOutput.ReadLineAsync()
         }
         $markedAt = [DateTimeOffset]::Now
+        Write-Host 'Формирование отчёта...'
         $report.Add("Capture marker: $($markedAt.ToString('o'))")
         $report.Add("Stop reason: $stopReason")
         Save-ProcessNames
