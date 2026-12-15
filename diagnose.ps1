@@ -89,6 +89,36 @@ function Get-NetworkAddress($value, [string]$family) {
     if ($bytes.Length -in @(4, 16)) { [System.Net.IPAddress]::new([byte[]]$bytes).ToString() }
 }
 
+function Add-NetworkTimeline([datetime]$markedAt, [datetime]$firstEventAt, [hashtable]$timeline) {
+    $report.Add('')
+    $report.Add('Network activity per second (last 120 seconds before marker)')
+    $report.Add('Local interval start | total sends/receives | sends/receives per process and remote port')
+    $report.Add('Only active ports are listed. Missing ports have 0/0 observed events. The first interval may be partial.')
+
+    $availableSeconds = [math]::Ceiling(($markedAt - $firstEventAt).TotalSeconds)
+    $rowCount = [math]::Max(1, [math]::Min(120, [int]$availableSeconds))
+    for ($index = $rowCount - 1; $index -ge 0; $index--) {
+        $start = $markedAt.AddSeconds(-1 - $index)
+        if ($start -lt $firstEventAt) { $start = $firstEventAt }
+        $time = $start.ToLocalTime().ToString('HH:mm:ss.fff')
+        $sent = 0
+        $received = 0
+        $parts = [System.Collections.Generic.List[string]]::new()
+        $bucket = $timeline[$index]
+        if ($bucket) {
+            foreach ($key in ($bucket.Keys | Sort-Object)) {
+                $counts = $bucket[$key]
+                $sent += $counts.Sent
+                $received += $counts.Received
+                $parts.Add("$key $($counts.Sent)/$($counts.Received)")
+            }
+        }
+        $row = "$time | $sent/$received"
+        if ($parts.Count) { $row += ' | ' + ($parts -join ' | ') }
+        $report.Add($row)
+    }
+}
+
 function Add-NetworkReport([datetime]$markedAt) {
     if (-not (Test-Path -LiteralPath $tracePath -PathType Leaf)) {
         throw 'Windows не сохранила файл сетевых событий.'
@@ -96,6 +126,8 @@ function Add-NetworkReport([datetime]$markedAt) {
 
     $eventsRead = 0
     $networkEventsRead = 0
+    $timeline = @{}
+    $traceReadFailed = $false
     $firstEventAt = $null
     $lastEventAt = $null
     $report.Add("ETW trace bytes: $((Get-Item -LiteralPath $tracePath).Length)")
@@ -141,6 +173,16 @@ function Add-NetworkReport([datetime]$markedAt) {
                         $entry = $connections[$key]
                         $entry[$action]++
                         if ($null -ne $secondsAgo) {
+                            if ($secondsAgo -le 120 -and $action -in @('Sent', 'Received')) {
+                                # Bucket 0 covers the final second, including the marker itself.
+                                $index = [math]::Max(0, [int][math]::Ceiling($secondsAgo) - 1)
+                                if (-not $timeline.ContainsKey($index)) { $timeline[$index] = @{} }
+                                $bucket = $timeline[$index]
+                                if (-not $bucket.ContainsKey($key)) {
+                                    $bucket[$key] = @{ Sent = 0; Received = 0 }
+                                }
+                                $bucket[$key][$action]++
+                            }
                             if ($action -eq 'Sent') {
                                 $entry.LastSend = [math]::Round($secondsAgo, 1)
                                 if ($secondsAgo -le 30) { $entry.RecentSent++ }
@@ -155,6 +197,7 @@ function Add-NetworkReport([datetime]$markedAt) {
         }
     } catch {
         if ($_.FullyQualifiedErrorId -notlike 'NoMatchingEventsFound*') {
+            $traceReadFailed = $true
             $report.Add("ETW read error: $($_.Exception.Message.Replace($traceDirectory, '<temp>'))")
         }
     }
@@ -183,6 +226,11 @@ function Add-NetworkReport([datetime]$markedAt) {
         $report.Add('No TCP or UDP port activity was read from the Windows trace.')
         $report.Add('Windows socket snapshots by process')
         foreach ($socket in ($socketSummary | Sort-Object)) { $report.Add($socket) }
+    }
+    if ($traceReadFailed -or $null -eq $firstEventAt) {
+        $report.Add('Network activity per second unavailable: incomplete trace or missing timestamps.')
+    } else {
+        Add-NetworkTimeline $markedAt $firstEventAt $timeline
     }
 }
 
